@@ -1,0 +1,135 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Fox test</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #cfe6ff; font: 13px sans-serif; }
+  #info { position: absolute; left: 8px; top: 6px; color: #123; background: rgba(255,255,255,.7); padding: 4px 8px; border-radius: 6px; }
+</style>
+<script type="importmap">{"imports":{"three":"../vendor/three.module.js"}}</script>
+</head>
+<body>
+<div id="info"></div>
+<script type="module">
+import * as THREE from 'three';
+import { CAMERA, FOX } from '../src/config.js';
+import { Fox } from '../src/fox.js';
+
+// ?view=side|front|back|three-quarter|top  ?state=run&t=0.3&ghost=1&boost=1&laneDir=1&hurt=1&speed=12&y=0.8
+// ?seq=jump:0.5,run:0.1  -> play a sequence of states (state:duration) before posing; ?zoom=1.5
+const q = new URLSearchParams(location.search);
+const view = q.get('view') || 'game';
+const state = q.get('state') || 'run';
+const T = q.has('t') ? parseFloat(q.get('t')) : null;
+const sIn = {
+  x: parseFloat(q.get('x') || '0'), y: parseFloat(q.get('y') || '0'),
+  speed: parseFloat(q.get('speed') || '12'), state,
+  ghost: q.get('ghost') === '1', boost: q.get('boost') === '1', hurt: q.get('hurt') === '1',
+  laneDir: parseFloat(q.get('laneDir') || '0'),
+};
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap; // PCFSoft was removed in r187
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(q.get('bg') || '#bcdcff');
+scene.add(new THREE.HemisphereLight(0xdff0ff, 0x8a7a66, 1.3));
+const sun = new THREE.DirectionalLight(0xfff2dd, 2.2);
+sun.position.set(-4, 9, 5);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4, near: 0.5, far: 30 });
+sun.shadow.bias = -0.0005;
+scene.add(sun);
+
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshStandardMaterial({ color: 0xe8e2f2, roughness: 0.95 }));
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+// reference lines: hitbox standing height and slide height
+const lineMat = (c) => new THREE.LineBasicMaterial({ color: c });
+for (const [h, c] of [[FOX.height, 0x2266ff], [FOX.slideHeight, 0xff2266]]) {
+  const g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-1.2, h, 0.0), new THREE.Vector3(1.2, h, 0), new THREE.Vector3(1.2, h, -1.2), new THREE.Vector3(1.2, h, 1.2)]);
+  if (q.get('lines') !== '0') scene.add(new THREE.Line(g, lineMat(c)));
+}
+
+const camera = new THREE.PerspectiveCamera(CAMERA.fov, innerWidth / innerHeight, 0.05, 200);
+const zoom = parseFloat(q.get('zoom') || '1');
+const views = {
+  game: [CAMERA.pos, CAMERA.lookAt],
+  side: [[3.4, 0.75, 0], [0, 0.6, 0]],
+  front: [[0, 0.85, -3.4], [0, 0.65, 0]],
+  back: [[0, 1.1, 3.4], [0, 0.65, 0]],
+  'three-quarter': [[-2.3, 1.2, -2.5], [0, 0.6, 0]],
+  top: [[0, 4, 0.01], [0, 0, 0]],
+};
+const [cp, cl] = views[view] || views.game;
+const lookAt = new THREE.Vector3(...cl);
+const pos = new THREE.Vector3(...cp);
+pos.sub(lookAt).multiplyScalar(1 / zoom).add(lookAt);
+if (view !== 'game') { pos.y += sIn.y; lookAt.y += sIn.y; }
+else if (zoom !== 1) { pos.set(...CAMERA.pos); lookAt.set(0, 0.6 + sIn.y, 0); camera.fov = CAMERA.fov / zoom; camera.updateProjectionMatrix(); }
+camera.position.copy(pos);
+camera.lookAt(lookAt);
+
+const fox = new Fox();
+scene.add(fox.object);
+
+function tris(obj) {
+  let n = 0;
+  obj.traverse((o) => { if (o.isMesh) { const g = o.geometry; n += (g.index ? g.index.count : g.attributes.position.count) / 3; } });
+  return n;
+}
+const box = new THREE.Box3();
+function report() {
+  fox.object.remove(fox.halo); // exclude sprite from bbox
+  box.setFromObject(fox.object, true);
+  fox.object.add(fox.halo);
+  const info = { tris: tris(fox.object), state, h: +box.max.y.toFixed(3), minY: +box.min.y.toFixed(3),
+    w: +(box.max.x - box.min.x).toFixed(3), len: +(box.max.z - box.min.z).toFixed(3), zMin: +box.min.z.toFixed(2), zMax: +box.max.z.toFixed(2) };
+  window.foxInfo = info;
+  document.getElementById('info').textContent = JSON.stringify(info);
+  return info;
+}
+
+// pose: optional sequence first, then the requested state up to t
+const dt = 1 / 120;
+if (q.has('seq')) {
+  for (const part of q.get('seq').split(',')) {
+    // entry: state[+ghost][+boost][+hurt][+L|+R]:seconds  e.g. run+ghost:0.5
+    const [spec, dur] = part.split(':');
+    const [st, ...fl] = spec.split('+');
+    const o = { ...sIn, state: st, ghost: fl.includes('ghost'), boost: fl.includes('boost'), hurt: fl.includes('hurt'),
+      laneDir: fl.includes('L') ? -1 : fl.includes('R') ? 1 : 0 };
+    for (let tt = 0; tt < parseFloat(dur); tt += dt) fox.update(dt, o);
+  }
+}
+if (T !== null) {
+  for (let tt = 0; tt < T; tt += dt) fox.update(dt, sIn);
+  report();
+  renderer.render(scene, camera);
+  renderer.setAnimationLoop(() => renderer.render(scene, camera));
+} else {
+  let k = 0, last = performance.now();
+  renderer.setAnimationLoop((now) => {
+    const d = Math.min((now - last) / 1000, 0.05); last = now;
+    fox.update(d, sIn);
+    if ((k++ % 30) === 0) report();
+    renderer.render(scene, camera);
+  });
+}
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>

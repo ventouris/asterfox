@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="el">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#1a1040">
+  <title>Άστερφοξ · Asterfox</title>
+  <script defer src="https://cloud.umami.is/script.js" data-website-id="7bfba224-ee1f-4e7d-9db2-ffd3fad2124f"></script>
+  <link rel="stylesheet" href="./src/ui.css">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #1a1040; touch-action: none; -webkit-user-select: none; user-select: none; }
+    #game { position: fixed; inset: 0; }
+    #game canvas { display: block; width: 100%; height: 100%; }
+    #ui { position: fixed; inset: 0; pointer-events: none; }
+  </style>
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three.module.js" } }
+  </script>
+</head>
+<body>
+  <div id="game"></div>
+  <div id="ui"></div>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

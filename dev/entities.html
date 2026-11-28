@@ -1,0 +1,254 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Asterfox · entities test</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #1a1040; font: 13px system-ui, sans-serif; }
+    #hud { position: fixed; left: 8px; top: 8px; color: #fff; background: #0008; padding: 6px 10px; border-radius: 8px; white-space: pre; pointer-events: none; }
+  </style>
+  <script type="importmap">{ "imports": { "three": "../vendor/three.module.js" } }</script>
+</head>
+<body>
+<div id="hud"></div>
+<script type="module">
+import * as THREE from 'three';
+import { LANES, FOX, CAMERA, bendY, TRACK_WIDTH } from '../src/config.js';
+import { Entities } from '../src/entities.js';
+
+// ?level=<id|mock0|mock50|mock100>  &d=<distance>  &lane=0..2  &play=1 (bot runs in real time)
+// ?sim=1 (headless bot through ?level) | ?sim=all (all real levels + mocks)
+const q = new URLSearchParams(location.search);
+let LEVELS = [];
+try { ({ LEVELS } = await import('../src/levels.js')); } catch (e) { console.warn('levels.js not available, mocks only'); }
+const ALL_TYPES = ['low', 'high', 'wall', 'gate', 'mover', 'spinner'];
+const mock = (id, d, theme) => ({
+  id, difficulty: d, length: Math.round(650 + 750 * d), speed: 10 + 5 * d, speedMax: 13 + 7 * d, gravity: 1,
+  obstacleTypes: ALL_TYPES, obstacleGap: [Math.round(22 - 13 * d), Math.round(30 - 16 * d)], coinRate: 1 + 0.2 * d,
+  fruits: ['apple', 'banana', 'grapes'], starYellowEvery: 90 + 170 * d, starRedEvery: 120 + 200 * d, theme,
+});
+const MOCKS = [mock('mock0', 0, 'earth'), mock('mock50', 0.5, 'mars'), mock('mock100', 1, 'jupiter'),
+  { ...mock('mockmoon', 0.6, 'moon'), gravity: 0.55 }, { ...mock('mockheavy', 1, 'io'), gravity: 1.2 }];
+const DUMB = q.has('dumb');
+const HUMAN = q.has('human'); // reaction delay + timing jitter
+let seed = 12345; const jit = () => { seed = (seed * 16807) % 2147483647; return (seed / 2147483647) * 2 - 1; };
+const findLevel = (id) => LEVELS.find((l) => l.id === id) || MOCKS.find((l) => l.id === id) || LEVELS[0] || MOCKS[0];
+
+// ------------------------------------------------------------------ bot
+function laneActions(ent, row) {
+  // read the real obstacles of the row (independent of the generator's own labels)
+  const acts = ['free', 'free', 'free'];
+  const rank = { free: 0, jump: 1, slide: 1, block: 3 };
+  for (const o of ent.obstacles) {
+    if (o.row !== row.index) continue;
+    let x0 = o.x - o.hw, x1 = o.x + o.hw;
+    if (o.kind === 'mover') { x0 = o.cx - o.amp - o.hw; x1 = o.cx + o.amp + o.hw; }
+    let need;
+    if (o.kind === 'wall' || (o.kind === 'mover' && o.tall)) need = 'block';
+    else if (o.kind === 'high') need = 'slide';
+    else if (o.kind === 'gate') {
+      need = 'free';
+      for (let dd = -1.2; dd <= 1.2; dd += 0.1) if (ent.gateClosed(o, ent.tauAt(o.d + dd)) > 0.4) need = 'block';
+    } else need = 'jump';
+    for (let l = 0; l < 3; l++) {
+      if (LANES[l] + FOX.halfWidth > x0 && LANES[l] - FOX.halfWidth < x1) {
+        const cur = acts[l];
+        if (cur === need) continue;
+        if (rank[need] > rank[cur]) acts[l] = need;
+        else if (rank[need] === rank[cur] && cur !== 'free') acts[l] = 'block'; // jump + slide conflict
+      }
+    }
+  }
+  return acts;
+}
+
+class Bot {
+  constructor(ent, level) {
+    this.ent = ent; this.level = level;
+    this.g = FOX.gravity * (level.gravity || 1); this.air = 2 * FOX.jumpVelocity / this.g;
+    this.d = 0; this.x = LANES[1]; this.lane = 1; this.y = 0; this.vy = 0; this.grounded = true; this.slideT = 0;
+    this.ri = 0; this.acts = ent.rows.map((r) => laneActions(ent, r));
+    this.hits = []; this.got = { coin: 0, fruit: 0, yellow: 0, red: 0 };
+  }
+  inRow() {
+    for (let i = Math.max(0, this.ri - 1); i < Math.min(this.ent.rows.length, this.ri + 2); i++) {
+      const r = this.ent.rows[i];
+      if (Math.abs(this.d - r.d) < r.ext + FOX.halfDepth + 0.15) return true;
+    }
+    return false;
+  }
+  landTime() { // seconds until landing (0 if grounded)
+    if (this.grounded) return 0;
+    const a = 0.5 * this.g, b = -this.vy, c = -this.y; // y + vy t - 0.5 g t^2 = 0
+    return (-b + Math.sqrt(b * b - 4 * a * c)) / (2 * a);
+  }
+  step(dt) {
+    const ent = this.ent, rows = ent.rows;
+    const v = ent.vAt(this.d);
+    while (this.ri < rows.length && rows[this.ri].d + rows[this.ri].ext + FOX.halfDepth < this.d) this.ri++;
+    const R = rows[this.ri];
+    if (R && !DUMB) {
+      const acts = this.acts[this.ri];
+      const inRow = this.inRow();
+      if (inRow) this.sinceRow = 0; else this.sinceRow = (this.sinceRow || 0) + dt;
+      if (!inRow && (!HUMAN || this.sinceRow > 0.25)) {
+        // choose a lane for the next row
+        const front = R.d - R.ext - FOX.halfDepth - 0.1;
+        const tF = (front - this.d) / v;
+        let best = -1, bestCost = 1e9;
+        for (let l = 0; l < 3; l++) {
+          const a = acts[l];
+          if (a === 'block') continue;
+          const lat = Math.abs(LANES[l] - this.x) / FOX.laneChangeSpeed;
+          let ok = lat <= tF;
+          if (a === 'jump') ok = ok && this.d + v * this.landTime() <= R.d - v * this.air / 2 + 0.3;
+          if (a === 'slide') ok = ok && this.d + v * this.landTime() <= front - 0.2;
+          const cost = Math.abs(l - this.lane) + (a === 'free' ? 0 : 0.6) + (ok ? 0 : 100);
+          if (cost < bestCost) { bestCost = cost; best = l; }
+        }
+        if (best >= 0) this.lane = best;
+      }
+      const a = acts[this.lane];
+      if (this.jitR !== this.ri) { this.jitR = this.ri; this.jj = HUMAN ? jit() * 0.12 : 0; this.sj = HUMAN ? Math.abs(jit()) * 0.12 : 0; }
+      if (a === 'jump' && this.grounded && this.d >= R.d - v * (this.air / 2 - this.jj) && this.d < R.d) this.jump();
+      if (a === 'slide' && this.d >= R.d - R.ext - FOX.halfDepth - v * (0.18 - this.sj) && this.d <= R.d + R.ext + FOX.halfDepth) {
+        if (this.grounded) { if (this.slideT < 0.3) this.slideT = FOX.slideTime; }
+        else { this.vy = Math.min(this.vy, -FOX.jumpVelocity * 1.1); this.slideT = FOX.slideTime + 0.25; }
+      }
+    }
+    // physics (mirrors game.js)
+    if (this.grounded) this.slideT = Math.max(0, this.slideT - dt);
+    this.d += v * dt;
+    const tx = LANES[this.lane], st = FOX.laneChangeSpeed * dt;
+    this.x = Math.abs(tx - this.x) <= st ? tx : this.x + Math.sign(tx - this.x) * st;
+    if (!this.grounded) {
+      this.vy -= this.g * dt; this.y += this.vy * dt;
+      if (this.y <= 0) { this.y = 0; this.vy = 0; this.grounded = true; }
+    }
+    const evs = ent.collide({ x: this.x, y: this.y, sliding: this.slideT > 0 && this.grounded, distance: this.d });
+    for (const e of evs) {
+      if (e.type === 'hit') { this.hits.push(`${e.kind}@${this.d.toFixed(1)} lane${this.lane} y=${this.y.toFixed(2)} row=${rows[this.ri]?.pattern}`); ent.smash(e.id); }
+      else if (e.type === 'coin') this.got.coin++;
+      else if (e.type === 'fruit') this.got.fruit++;
+      else if (e.type === 'star') this.got[e.color]++;
+    }
+  }
+  jump() { this.grounded = false; this.vy = FOX.jumpVelocity; this.slideT = 0; }
+}
+
+function simulate(ent, level) {
+  ent.build(level, 0);
+  ent.update(0, 0);
+  const bot = new Bot(ent, level);
+  const dt = 1 / 60;
+  let steps = 0;
+  while (bot.d < ent.finishDistance + 2 && steps < 200000) { bot.step(dt); if (steps % 3 === 0) ent.update(dt * 3, bot.d); steps++; }
+  const ys = ent.stars.filter((s) => s.color === 'yellow').length, rs = ent.stars.length - ys;
+  const kinds = {}; for (const o of ent.obstacles) kinds[o.kind] = (kinds[o.kind] || 0) + 1;
+  const msg = `SIM ${level.id.padEnd(9)} diff=${(level.difficulty).toFixed(2)} len=${level.length} rows=${ent.rows.length} obs=${ent.obstacles.length} ` +
+    `HITS=${bot.hits.length} coins=${bot.got.coin}/${ent.totals.coins} fruits=${bot.got.fruit}/${ent.totals.fruits} ` +
+    `stars Y${bot.got.yellow}/${ys} R${bot.got.red}/${rs} kinds=${JSON.stringify(kinds)}` + (bot.hits.length ? ' :: ' + bot.hits.slice(0, 6).join(' | ') : '');
+  console.warn(msg);
+  return { hits: bot.hits.length, msg };
+}
+
+// ------------------------------------------------------------------ scene
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#5a7ad8');
+scene.fog = new THREE.Fog('#5a7ad8', 60, 175);
+const camera = new THREE.PerspectiveCamera(CAMERA.fov, innerWidth / innerHeight, 0.1, 600);
+camera.position.set(...CAMERA.pos); camera.lookAt(...CAMERA.lookAt);
+scene.add(new THREE.HemisphereLight('#dfe8ff', '#6a4a8a', 1.2));
+const sun = new THREE.DirectionalLight('#fff4e0', 2.2);
+sun.position.set(6, 14, 8); sun.target.position.set(0, 0, -12);
+sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -10, right: 10, top: 30, bottom: -30, near: 1, far: 80 });
+scene.add(sun, sun.target);
+// bent purple stage
+const sg = new THREE.PlaneGeometry(TRACK_WIDTH, 220, 1, 220);
+sg.rotateX(-Math.PI / 2); sg.translate(0, 0, -95);
+const pa = sg.attributes.position;
+for (let i = 0; i < pa.count; i++) pa.setY(i, bendY(pa.getZ(i)));
+sg.computeVertexNormals();
+const stage = new THREE.Mesh(sg, new THREE.MeshStandardMaterial({ color: '#8a5ad8', roughness: 0.8 }));
+stage.receiveShadow = true; scene.add(stage);
+for (const x of [-1.1, 1.1]) { const ln = new THREE.Mesh(new THREE.PlaneGeometry(0.06, 220, 1, 220), new THREE.MeshBasicMaterial({ color: '#c8a8ff' })); ln.geometry.rotateX(-Math.PI / 2); ln.geometry.translate(x, 0.01, -95); const p2 = ln.geometry.attributes.position; for (let i = 0; i < p2.count; i++) p2.setY(i, bendY(p2.getZ(i)) + 0.01); scene.add(ln); }
+const foxBox = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.3, 1.0), new THREE.MeshStandardMaterial({ color: '#ff8a2a' }));
+foxBox.castShadow = true; scene.add(foxBox);
+
+const ent = new Entities(scene);
+window.ent = ent;
+const hud = document.getElementById('hud');
+
+const simArg = q.get('sim');
+if (simArg) {
+  const list = simArg === 'all' ? [...LEVELS, ...MOCKS] : [findLevel(q.get('level') || 'mock50')];
+  let total = 0;
+  const t0 = performance.now();
+  for (const lv of list) total += simulate(ent, lv).hits;
+  console.warn(`SIM DONE levels=${list.length} totalHits=${total} in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+  hud.textContent = `sim done: ${list.length} levels, ${total} hits (see console)`;
+}
+
+
+// ?gallery=<theme>: every obstacle skin of a theme up close (+ fruits & stars with ?items=1)
+function gallery(theme) {
+  const lv = { ...mock('gal-' + theme, 0.5, theme) };
+  ent.build(lv, 0);
+  const lowN = 3, O = [];
+  let id = 1;
+  const add = (o) => { o.id = id++; o.ext = o.hd; o.row = -1; o.hit = o.smashed = o.gone = false; o.obj = null; O.push(o); };
+  const items = q.has('items');
+  if (!items) {
+    for (let i = 0; i < 3; i++) add({ kind: 'low', x: LANES[i], d: 9, hw: 0.74, hd: 0.45, y0: 0, y1: 0.85, skin: 'low:' + i });
+    add({ kind: 'high', x: LANES[0], d: 17, hw: 1, hd: 0.3, y0: 0.98, y1: 4.6, skin: 'high:1' });
+    add({ kind: 'wall', x: LANES[1], d: 17, hw: 0.86, hd: 0.55, y0: 0, y1: 99, skin: 'wall:0' });
+    add({ kind: 'wall', x: LANES[2], d: 17, hw: 0.86, hd: 0.55, y0: 0, y1: 99, skin: 'wall:1' });
+    add({ kind: 'gate', x: LANES[0], d: 25, hw: 0.92, hd: 0.32, y0: 0, y1: 99, friendly: true, phase: +(q.get('gp') || 0), skin: 'gate' });
+    add({ kind: 'mover', tall: false, x: LANES[1], cx: LANES[1], amp: 0, w: 1, ph: 0, d: 25, hw: 0.66, hd: 0.48, y0: 0, y1: 0.8, skin: 'mover:low' });
+    add({ kind: 'spinner', x: LANES[2], d: 25, hw: 1.12, hd: 1.24, y0: 0, y1: 0.62, w: 1, ph: 0.6, skin: 'spinner' });
+    add({ kind: 'high', x: 0, d: 33, hw: 3.2, hd: 0.3, y0: 0.98, y1: 4.6, skin: 'high:3' });
+    add({ kind: 'low', x: 0, d: 41, hw: 3.15, hd: 0.42, y0: 0, y1: 0.8, skin: 'log:6.8' });
+    add({ kind: 'mover', tall: true, x: LANES[2], cx: LANES[2], amp: 0, w: 1, ph: 0, d: 48, hw: 0.66, hd: 0.48, y0: 0, y1: 2.3, skin: 'mover:tall' });
+  }
+  ent.obstacles = O; ent._byId = Object.fromEntries(O.map((o) => [o.id, o]));
+  ent.coins = items ? [0, 1, 2, 3].map((i) => ({ d: 5 + i * 1.7, x: LANES[0], y: 0.62, taken: false })) : [];
+  const F = ['apple', 'orange', 'banana', 'strawberry', 'cherry', 'grapes', 'watermelon', 'pear', 'peach', 'lemon'];
+  ent.fruits = items ? F.map((k, i) => ({ d: 6 + (i >= 5 ? 3 : 0), x: -2.6 + (i % 5) * 1.3, y: 0.9, kind: k, taken: false, obj: null })) : [];
+  ent.stars = items ? [{ d: 15, x: -1.3, y: 0.9, color: 'yellow', taken: false }, { d: 15, x: 1.3, y: 0.9, color: 'red', taken: false }] : [];
+  ent._rewind();
+}
+const level = findLevel(q.get('level') || 'mock50');
+if (q.get('gallery')) gallery(q.get('gallery')); else ent.build(level, LEVELS.indexOf(level));
+let dist = +(q.get('d') || 0);
+window.setD = (d) => { dist = d; return d; };
+const lane = +(q.get('lane') ?? 1);
+const play = q.has('play');
+const bot = play ? new Bot(ent, level) : null;
+if (bot) { bot.d = dist; bot.ri = 0; }
+foxBox.position.set(LANES[lane], 0.65, 0);
+ent.update(0, dist);
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (bot) { bot.step(dt); dist = bot.d; foxBox.position.set(bot.x, bot.y + (bot.slideT > 0 && bot.grounded ? 0.3 : 0.65), 0); foxBox.scale.y = bot.slideT > 0 && bot.grounded ? 0.46 : 1; }
+  ent.update(dt, dist);
+  renderer.render(scene, camera);
+  if (!simArg) hud.textContent = `${level.id} d=${dist.toFixed(1)} / ${ent.finishDistance}  rows=${ent.rows.length} coins=${ent.totals.coins} fruits=${ent.totals.fruits} stars=${ent.stars.length}` +
+    (bot ? `\nhits=${bot.hits.length} coins=${bot.got.coin} fruits=${bot.got.fruit} Y${bot.got.yellow} R${bot.got.red}` : '') + `\ncalls=${renderer.info.render.calls} tris=${renderer.info.render.triangles}`;
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+</script>
+</body>
+</html>

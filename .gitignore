@@ -1,0 +1,5 @@
+tools/node_modules/
+.shots/
+.DS_Store
+# private: photo of the original hand-written design
+IMG_0015.jpeg

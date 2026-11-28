@@ -1,0 +1,125 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Asterfox FX test</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1a0f2e; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #info { position: fixed; left: 8px; top: 6px; color: #fff; font: 13px/1.3 system-ui, sans-serif; opacity: .8; }
+  #info a { color: #ffd23f; margin-right: 6px; }
+</style>
+<script type="importmap">{"imports":{"three":"../vendor/three.module.js"}}</script>
+</head>
+<body>
+<div id="info"></div>
+<script type="module">
+import * as THREE from 'three';
+import { CAMERA, LANES, TRACK_WIDTH, bendY } from '../src/config.js';
+import { Effects } from '../src/effects.js';
+
+const q = new URLSearchParams(location.search);
+const fx = q.get('fx') || 'coin';
+const T = q.has('t') ? parseFloat(q.get('t')) : null;   // simulate T seconds then render one still frame
+const bg = q.get('bg') || 'night';
+const speedW = parseFloat(q.get('speed') || '12');
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(bg === 'sky' ? '#8fd3ff' : '#2a1846');
+scene.add(new THREE.HemisphereLight('#ffffff', '#553377', 1.6));
+const sun = new THREE.DirectionalLight('#ffffff', 2); sun.position.set(3, 8, 4); scene.add(sun);
+
+const camera = new THREE.PerspectiveCamera(CAMERA.fov, innerWidth / innerHeight, 0.1, 400);
+camera.position.set(...CAMERA.pos);
+camera.lookAt(...CAMERA.lookAt);
+
+// bent stage strip
+const stageGeo = new THREE.PlaneGeometry(TRACK_WIDTH, 160, 1, 80);
+stageGeo.rotateX(-Math.PI / 2);
+const sp = stageGeo.attributes.position;
+for (let i = 0; i < sp.count; i++) { const z = sp.getZ(i) - 70; sp.setZ(i, z); sp.setY(i, bendY(z)); }
+stageGeo.computeVertexNormals();
+scene.add(new THREE.Mesh(stageGeo, new THREE.MeshStandardMaterial({ color: '#7a4fc9', roughness: 0.8 })));
+const fox = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.2, 1), new THREE.MeshStandardMaterial({ color: '#ff8a1f' }));
+fox.position.set(0, 0.6, 0);
+scene.add(fox);
+
+const effects = new Effects(scene, camera);
+window.effects = effects;
+
+const BURSTS = { coin: 0.9, fruit: 0.9, star: 1.0, hit: 0.7, dust: 0.0, smash: 0.7 };
+const isBurst = fx in BURSTS;
+let simT = 0, nextBurst = 0, m = 0;
+const lanesOrder = [1, 0, 2];
+const period = fx === 'hit' ? 1.0 : 0.3;
+if (fx === 'speed') effects.setSpeedLines(true);
+if (fx === 'ghost') effects.setGhostAura(true);
+if (fx === 'fireworks') effects.fireworks(true);
+
+// burst times aligned so that the newest burst is 0.08 s old at the end of the simulation
+if (T !== null) { nextBurst = (T - 0.08) % period; }
+
+function fire() {
+  const lane = fx === 'hit' ? 1 : lanesOrder[m % 3];
+  const x = LANES[lane];
+  const y = BURSTS[fx];
+  if (fx === 'smash') effects.burst({ x, y, z: -3.5 }, null, 'smash');
+  else if (fx === 'fruit') effects.burst({ x, y, z: 0 }, ['#ff3b3b', '#ff9a1f', '#ffd83a'][m % 3], 'fruit');
+  else if (fx === 'star') effects.burst({ x, y, z: 0 }, m % 2 ? 'red' : 'yellow', 'star');
+  else effects.burst({ x, y, z: 0 }, null, fx);
+  m++;
+}
+
+function step(dt) {
+  simT += dt;
+  if (isBurst) {
+    // in still mode bursts fire in reverse lane order so the newest one is in the center
+    while (simT >= nextBurst) { fire(); nextBurst += period; }
+  }
+  effects.update(dt, speedW);
+}
+
+const links = ['coin','fruit','star','hit','dust','smash','speed','ghost','fireworks'].map(k => `<a href="?fx=${k}">${k}</a>`).join('');
+const info = document.getElementById('info');
+
+if (T !== null) {
+  // reorder so newest = center: m counts down
+  const total = Math.floor((T - nextBurst) / period) + 1;
+  m = (3 - (total - 1) % 3) % 3 + 300; // align so last fired index ≡ 0 (center)
+  const steps = Math.round(T * 60);
+  const t0 = performance.now();
+  for (let i = 0; i < steps; i++) step(1 / 60);
+  renderer.render(scene, camera);
+  info.innerHTML = `${fx} t=${T}s · particles ${effects.count} · sim ${(performance.now() - t0).toFixed(1)}ms`;
+} else {
+  let last = performance.now();
+  renderer.setAnimationLoop(() => {
+    const now = performance.now(); const dt = Math.min(0.1, (now - last) / 1000); last = now;
+    step(dt);
+    renderer.render(scene, camera);
+    info.innerHTML = `${links}<br>${fx} · particles ${effects.count}`;
+  });
+  addEventListener('keydown', (e) => {
+    if (e.key === 's') effects.setSpeedLines(!effects.speedOn);
+    if (e.key === 'g') effects.setGhostAura(!effects.ghostOn);
+    if (e.key === 'f') effects.fireworks(!effects.fwOn);
+    if (e.key === 'c') effects.clear();
+  });
+}
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  if (T !== null) renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>

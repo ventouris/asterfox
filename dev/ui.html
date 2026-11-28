@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="el">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>Asterfox UI test</title>
+  <link rel="stylesheet" href="../src/ui.css">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; touch-action: none; -webkit-user-select: none; user-select: none;
+      background: linear-gradient(180deg, #1b0f4a 0%, #3a2392 45%, #ff7eb6 100%); }
+    #game { position: fixed; inset: 0; }
+    #fake-planet { position: absolute; left: 50%; top: 52%; width: 62vmin; height: 62vmin; transform: translate(-50%, -50%); border-radius: 50%;
+      background: radial-gradient(circle at 35% 30%, #9fe0ff 0, #2f7fd8 45%, #1a3c8a 75%, #0b1d4d 100%); box-shadow: 0 0 80px 20px rgba(120,200,255,.35); }
+    #stars { position: absolute; inset: 0; background-image: radial-gradient(2px 2px at 20% 30%, #fff, transparent), radial-gradient(2px 2px at 70% 20%, #fff, transparent),
+      radial-gradient(1.5px 1.5px at 40% 80%, #fff, transparent), radial-gradient(2px 2px at 85% 65%, #fff, transparent), radial-gradient(1.5px 1.5px at 10% 70%, #fff, transparent); }
+    #ui { position: fixed; inset: 0; pointer-events: none; }
+    #log { position: fixed; left: 4px; bottom: 4px; font: 11px monospace; color: #fff8; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <div id="game"><div id="stars"></div><div id="fake-planet"></div></div>
+  <div id="ui"></div>
+  <div id="log"></div>
+  <script type="module">
+    import { UI } from '../src/ui.js';
+    import { setLang } from '../src/i18n.js';
+
+    const q = new URLSearchParams(location.search);
+    const screen = q.get('screen') || 'title';
+    const lang = q.get('lang') || 'el';
+    const log = (m) => { document.getElementById('log').textContent = m; console.log('handler', m); };
+
+    let LEVELS;
+    try { ({ LEVELS } = await import('../src/levels.js')); } catch (e) { LEVELS = null; }
+    if (!LEVELS || !LEVELS.length) {
+      const ids = ['earth','sky','moon','mercury','venus','mars','phobos','deimos','jupiter','io','europa','ganymede','callisto','saturn','titan','enceladus','uranus','titania','neptune','triton'];
+      const par = { moon: 'earth', phobos: 'mars', deimos: 'mars', io: 'jupiter', europa: 'jupiter', ganymede: 'jupiter', callisto: 'jupiter', titan: 'saturn', enceladus: 'saturn', titania: 'uranus', triton: 'neptune' };
+      LEVELS = ids.map((id, i) => ({ id, name: { el: id, en: id }, kind: id === 'sky' ? 'sky' : par[id] ? 'moon' : 'planet', parent: par[id] || null,
+        fact: { el: 'Ένα διασκεδαστικό γεγονός για ' + id, en: 'A fun fact about ' + id }, uiColors: ['hsl(' + i * 18 + ',80%,65%)', 'hsl(' + i * 18 + ',60%,35%)'],
+        planet: id === 'saturn' ? { rings: { colors: ['#e8d3a0', '#b89a60'] } } : {} }));
+    }
+    const unlocked = +(q.get('unlocked') || 7);
+    const save = { unlocked, levels: {} };
+    const st = [3, 2, 3, 1, 2, 0];
+    LEVELS.slice(0, unlocked - 1).forEach((l, i) => save.levels[l.id] = { stars: st[i % st.length] || 1, bestTime: 41.3 + i * 7.7, coins: 40 + i, fruits: 6 + i });
+
+    let muted = false;
+    const ui = new UI(document.getElementById('ui'), {
+      onStart: () => { log('onStart'); ui.showLevelSelect(LEVELS, save, q.get('sel') || LEVELS[unlocked - 1].id); },
+      onSelect: (id) => log('onSelect ' + id),
+      onPlay: (id) => { log('onPlay ' + id); ui.showHUD(); },
+      onPause: () => { log('onPause'); ui.showPause(); },
+      onResume: () => { log('onResume'); ui.showHUD(); },
+      onRetry: () => { log('onRetry'); ui.showHUD(); },
+      onMenu: () => { log('onMenu'); ui.showLevelSelect(LEVELS, save, LEVELS[unlocked - 1].id); },
+      onNext: () => log('onNext'),
+      onToggleMute: () => { muted = !muted; ui.setMuted(muted); log('onToggleMute ' + muted); },
+      onToggleLang: () => { const l = (window.__lang = window.__lang === 'en' ? 'el' : 'en'); ui.setLang(l); log('onToggleLang ' + l); },
+    });
+    window.__lang = lang;
+    ui.setLang(lang);
+    window.ui = ui; window.LEVELS = LEVELS; window.save = save;
+
+    const hudState = { lives: +(q.get('lives') || 2), maxLives: 3, coins: 37, fruits: 5, time: 47.3, progress: 0.42,
+      power: q.get('power') === 'none' ? null : { type: q.get('power') || 'ghost', remaining: 6.4, total: 10 } };
+
+    switch (screen) {
+      case 'title': ui.showTitle(); break;
+      case 'select': ui.showLevelSelect(LEVELS, save, q.get('sel') || LEVELS[unlocked - 1].id); break;
+      case 'hud':
+        ui.showHUD(); ui.updateHUD({ ...hudState, lives: 3, coins: 36, fruits: 4 });
+        setTimeout(() => ui.updateHUD(hudState), 300);
+        if (q.get('live')) {
+          let t0 = performance.now();
+          const loop = () => { const t = (performance.now() - t0) / 1000;
+            ui.updateHUD({ lives: 3 - Math.floor(t / 4) % 4, maxLives: 3, coins: Math.floor(t * 3), fruits: Math.floor(t / 2), time: t, progress: (t / 30) % 1,
+              power: { type: Math.floor(t / 10) % 2 ? 'boost' : 'ghost', remaining: 10 - t % 10, total: 10 } });
+            requestAnimationFrame(loop); };
+          loop();
+        }
+        break;
+      case 'countdown': ui.showHUD(); ui.updateHUD(hudState); ui.showCountdown(+(q.get('n') ?? 3)); break;
+      case 'pause': ui.showHUD(); ui.updateHUD(hudState); ui.showPause(); break;
+      case 'results': {
+        const i = +(q.get('i') || 5);
+        ui.showResults({ level: LEVELS[i], time: 63.4, coins: 52, fruits: 9, stars: +(q.get('stars') || 2), newBest: q.get('best') !== '0',
+          unlockedNext: q.get('unlock') !== '0', isLast: q.get('last') === '1', nextLevel: q.get('nextname') === '0' ? undefined : LEVELS[i + 1] });
+        break;
+      }
+      case 'gameover': ui.showGameOver({ level: LEVELS[+(q.get('i') || 5)], coins: 23, fruits: 3, progress: 0.63 }); break;
+      case 'damage': ui.showHUD(); ui.updateHUD(hudState); setTimeout(() => ui.flashDamage(), 200); break;
+    }
+  </script>
+</body>
+</html>

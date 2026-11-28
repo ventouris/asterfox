@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Asterfox Audio Lab</title>
+  <style>
+    :root { --bg: #1a1040; --fg: #fff4d6; --btn: #3b2a7a; --btn2: #ff9a3c; --mut: #b9a9e8; }
+    body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg); font: 15px/1.4 system-ui, sans-serif; }
+    h1 { font-size: 20px; margin: 0 0 8px; } h2 { font-size: 15px; margin: 16px 0 6px; color: var(--mut); }
+    button { background: var(--btn); color: var(--fg); border: 0; border-radius: 10px; padding: 9px 12px; margin: 3px; font: inherit; cursor: pointer; }
+    button:active { transform: scale(0.96); } button.hot { background: var(--btn2); color: #2a1300; }
+    table { border-collapse: collapse; font: 12px ui-monospace, monospace; margin-top: 8px; }
+    td, th { padding: 2px 8px; border-bottom: 1px solid #ffffff22; text-align: right; } td:first-child, th:first-child { text-align: left; }
+    .bad { color: #ff6b6b; font-weight: bold; } .ok { color: #8ef59b; }
+    #status { color: var(--mut); }
+  </style>
+  <script type="importmap">{ "imports": { "three": "../vendor/three.module.js" } }</script>
+</head>
+<body>
+  <h1>Asterfox Audio Lab</h1>
+  <div id="status">Tap any button (unlocks audio). Add <code>?offline=1</code> to run the offline render test.</div>
+  <h2>Sound effects</h2><div id="sfx"></div>
+  <h2>Coin streak</h2><div><button id="streak">8 coins in a row</button></div>
+  <h2>Music moods</h2><div id="moods"></div>
+  <h2>Level music</h2><div id="levels"></div>
+  <h2>Controls</h2>
+  <div>
+    <button id="stop">Stop music</button>
+    <button id="mute">Mute</button>
+    <button id="rate">Speed boost x1.15</button>
+  </div>
+  <div id="out"></div>
+<script type="module">
+import { Audio, AudioLab } from '../src/audio.js';
+
+const $ = (id) => document.getElementById(id);
+const audio = new Audio();
+window.audio = audio;
+
+// Sample music params for each mood (levels.js provides the real ones)
+const MOOD_SAMPLES = {
+  happy: { tempo: 120, scale: 'major', root: 60, mood: 'happy' },
+  dreamy: { tempo: 92, scale: 'lydian', root: 62, mood: 'dreamy' },
+  spooky: { tempo: 108, scale: 'minor', root: 57, mood: 'spooky' },
+  epic: { tempo: 130, scale: 'dorian', root: 55, mood: 'epic' },
+  icy: { tempo: 88, scale: 'pentatonic', root: 64, mood: 'icy' },
+  menu: 'menu',
+};
+
+let LEVELS = [];
+try { ({ LEVELS } = await import('../src/levels.js')); } catch (e) { console.log('levels.js not available yet', e.message); }
+
+function mkBtn(parent, label, fn) {
+  const b = document.createElement('button'); b.textContent = label;
+  b.addEventListener('click', () => { audio.unlock(); fn(b); });
+  parent.appendChild(b); return b;
+}
+for (const n of AudioLab.SFX_NAMES) mkBtn($('sfx'), n, () => audio.play(n));
+$('streak').addEventListener('click', () => { audio.unlock(); for (let i = 0; i < 8; i++) setTimeout(() => audio.play('coin'), i * 120); });
+const hot = (b) => { document.querySelectorAll('#moods button, #levels button').forEach((x) => x.classList.remove('hot')); b.classList.add('hot'); };
+for (const [k, m] of Object.entries(MOOD_SAMPLES)) mkBtn($('moods'), k, (b) => { hot(b); audio.startMusic(m); });
+for (const L of LEVELS) if (L.music) mkBtn($('levels'), (L.name && L.name.en) || L.id, (b) => { hot(b); audio.startMusic(L.music); });
+$('stop').addEventListener('click', () => { audio.stopMusic(); hot(document.createElement('b')); });
+$('mute').addEventListener('click', (e) => { audio.unlock(); audio.setMuted(!audio.muted); e.target.textContent = audio.muted ? 'Unmute' : 'Mute'; });
+let fast = false;
+$('rate').addEventListener('click', (e) => { fast = !fast; audio.setMusicRate(fast ? 1.15 : 1); e.target.classList.toggle('hot', fast); });
+
+// ------------------------------------------------------------------ offline test
+function stats(buf, from = 0) {
+  let peak = 0, sum = 0, cnt = 0, nan = false, first = -1, last = -1;
+  const chans = []; for (let c = 0; c < buf.numberOfChannels; c++) chans.push(buf.getChannelData(c));
+  const start = Math.floor(from * buf.sampleRate);
+  for (let i = start; i < buf.length; i++) {
+    for (const d of chans) {
+      const x = d[i];
+      if (x !== x) { nan = true; continue; }
+      const a = Math.abs(x);
+      if (a > peak) peak = a;
+      if (a > 0.001) { if (first < 0) first = i; last = i; }
+    }
+  }
+  if (first < 0) first = start, last = start;
+  for (let i = first; i <= last; i++) for (const d of chans) { const x = d[i]; if (x === x) { sum += x * x; cnt++; } }
+  const rms = Math.sqrt(sum / Math.max(1, cnt));
+  // loudest 50 ms window (perceived loudness of short sounds)
+  const W = Math.floor(buf.sampleRate * 0.05); let loud = 0;
+  for (let w = start; w + W <= buf.length; w += W >> 1) {
+    let ss = 0; for (let i = w; i < w + W; i++) for (const d of chans) { const x = d[i]; if (x === x) ss += x * x; }
+    loud = Math.max(loud, Math.sqrt(ss / (W * chans.length)));
+  }
+  return { dur: (last - first) / buf.sampleRate, peak, rms, loud, nan, clip: peak > 1 };
+}
+const SR = 44100;
+async function renderSfx(name, p) {
+  const ctx = new OfflineAudioContext(2, SR * 3, SR);
+  const g = AudioLab.buildGraph(ctx, ctx.destination);
+  AudioLab.playSfx(ctx, g, name, 0.02, p);
+  return stats(await ctx.startRendering());
+}
+async function renderStreak() {
+  const ctx = new OfflineAudioContext(2, SR * 2, SR);
+  const g = AudioLab.buildGraph(ctx, ctx.destination);
+  for (let i = 0; i < 8; i++) AudioLab.playSfx(ctx, g, 'coin', 0.02 + i * 0.1, { semis: AudioLab.COIN_STEPS[i] });
+  return stats(await ctx.startRendering());
+}
+async function renderMusic(music, secs = 8, extra) {
+  const ctx = new OfflineAudioContext(2, Math.floor(SR * (secs + 0.5)), SR);
+  const g = AudioLab.buildGraph(ctx, ctx.destination);
+  const p = new AudioLab.MusicPlayer(ctx, g, music);
+  p.start(0, 0.05);
+  p.scheduleUntil(secs);
+  if (extra) extra(ctx, g);
+  return stats(await ctx.startRendering(), 0.2);
+}
+function report(rows) {
+  const t = document.createElement('table');
+  t.innerHTML = '<tr><th>item</th><th>dur s</th><th>peak</th><th>rms</th><th>loud50ms</th><th>check</th></tr>' + rows.map((r) => {
+    const bad = r.nan || r.clip || r.peak < 0.05;
+    return `<tr><td>${r.name}</td><td>${r.dur.toFixed(2)}</td><td>${r.peak.toFixed(3)}</td><td>${r.rms.toFixed(3)}</td><td>${r.loud.toFixed(3)}</td><td class="${bad ? 'bad' : 'ok'}">${r.nan ? 'NaN ' : ''}${r.clip ? 'CLIP ' : ''}${r.peak < 0.05 ? 'SILENT' : bad ? '' : 'ok'}</td></tr>`;
+  }).join('');
+  $('out').appendChild(t);
+}
+async function offline() {
+  $('status').textContent = 'Rendering offline…';
+  const rows = [];
+  const log = (name, s) => { rows.push({ name, ...s }); console.warn(`[audio] ${name}: dur=${s.dur.toFixed(2)}s peak=${s.peak.toFixed(3)} rms=${s.rms.toFixed(3)} loud=${s.loud.toFixed(3)} nan=${s.nan} clip=${s.clip}`); };
+  // API safety before unlock
+  try {
+    const a = new Audio();
+    a.play('coin'); a.startMusic('menu'); a.setMuted(true); a.setMuted(false); a.setMusicRate(1.15); a.stopMusic(); a.play('nope');
+    console.warn('[audio] api-before-unlock: ok, muted=' + a.muted);
+  } catch (e) { console.error('[audio] api-before-unlock threw', e); }
+  const jobs = [];
+  for (const n of AudioLab.SFX_NAMES) jobs.push(['sfx ' + n, renderSfx(n)]);
+  jobs.push(['coin streak x8', renderStreak()]);
+  for (const [k, m] of Object.entries(MOOD_SAMPLES)) jobs.push(['music ' + k, renderMusic(m)]);
+  for (const L of LEVELS) if (L.music) jobs.push([`level ${L.id} (${L.music.mood}/${L.music.scale}/${L.music.tempo})`, renderMusic(L.music)]);
+  for (const [name, pr] of jobs) log(name, await pr);
+  log('stress: epic + 14 sfx', await renderMusic(MOOD_SAMPLES.epic, 4, (ctx, g) => {
+    ['coin', 'fruit', 'star', 'power', 'jump', 'land', 'smash', 'hit', 'coin', 'win', 'slide', 'lane', 'go', 'unlock'].forEach((n, i) => AudioLab.playSfx(ctx, g, n, 0.5 + i * 0.03));
+  }));
+  // live context smoke test (may be suspended without a gesture in headless)
+  try {
+    audio.unlock(); audio.startMusic('menu'); audio.play('coin'); audio.setMusicRate(1.15); audio.setMusicRate(1);
+    audio.startMusic(MOOD_SAMPLES.happy); audio.stopMusic();
+    console.warn('[audio] live smoke: ok, state=' + (audio.ctx && audio.ctx.state));
+  } catch (e) { console.error('[audio] live smoke threw', e); }
+  report(rows);
+  const bad = rows.filter((r) => r.nan || r.clip || r.peak < 0.05);
+  $('status').textContent = `Offline test done: ${rows.length} items, ${bad.length} problems.`;
+  console.warn(`[audio] DONE ${rows.length} items, ${bad.length} problems`);
+}
+if (new URLSearchParams(location.search).has('offline')) offline();
+</script>
+</body>
+</html>
