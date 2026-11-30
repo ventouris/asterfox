@@ -107,7 +107,6 @@ precision highp float;
 varying vec2 vUv;
 uniform vec3 uC0; uniform vec3 uC1; uniform vec3 uC2; uniform vec3 uC3; uniform vec3 uC4;
 uniform vec3 uSeed;
-uniform int uStyle;
 uniform float uMer;
 uniform float uCraters; uniform float uMaria; uniform float uRays; uniform float uGrooves; uniform float uStripes;
 uniform float uCap; uniform vec3 uCapCol; uniform float uCanyon; uniform float uVolcano; uniform float uLines;
@@ -151,6 +150,7 @@ float angDist(vec3 a, vec3 b) { return acos(clamp(dot(a, b), -1.0, 1.0)); }
 vec3 dirLL(float lat, float lon) { return vec3(-cos(lon) * cos(lat), sin(lat), sin(lon) * cos(lat)); }
 float lineN(vec3 q, float w) { return 1.0 - smoothstep(w * 0.3, w, abs(snoise(q))); }
 
+#if STYLE == 2 || STYLE == 3 || STYLE == 7
 // Impact craters from a jittered 3D grid. Adds relief to h, returns "fresh crater" brightness (rays).
 // Every crater's influence stays < 1 cell, so the 3x3x3 search never clips one (no seams).
 float craters(vec3 p, float scale, float density, float amp, inout float h) {
@@ -184,8 +184,10 @@ float craters(vec3 p, float scale, float density, float amp, inout float h) {
   }
   return rays;
 }
+#endif
 
 // ---------------------------------------------------------------- earth
+#if STYLE == 0 || STYLE == 9
 float cyclone(vec3 p, vec3 c, float R, float sgn) {
   float d = angDist(p, c);
   if (d > R) return 0.0;
@@ -207,6 +209,8 @@ float earthCloud(vec3 p) {
   cov = max(cov, cyclone(p, normalize(vec3(-0.2, 0.5, -0.84)), 0.26, 1.0));
   return clamp(cov, 0.0, 1.0) * 0.95;
 }
+#endif
+#if STYLE == 0
 vec4 sEarth(vec3 p) {
   vec3 w = warp(p, 1.1, 0.28);
   float e = fbm(w * 1.15 + uSeed, 7) + 0.03;
@@ -233,8 +237,10 @@ vec4 sEarth(vec3 p) {
   h = mix(h, 0.6, ice);
   return vec4(col, h);
 }
+#endif
 
 // ---------------------------------------------------------------- the sky level (a ball of clouds)
+#if STYLE == 1
 float puffs(vec3 q) {
   vec3 ip = floor(q);
   float best = 0.0;
@@ -262,8 +268,10 @@ vec4 sClouds(vec3 p) {
   col = mix(col, uC3, pink * 0.6 * smoothstep(0.95, 0.35, h));
   return vec4(col, h);
 }
+#endif
 
 // ---------------------------------------------------------------- mars & friends
+#if STYLE == 2
 float volcano(vec3 p, vec3 c, float R, inout vec3 col) {
   float x = angDist(p, c) / R;
   if (x > 1.5) return 0.0;
@@ -283,13 +291,14 @@ vec4 sRocky(vec3 p) {
   col = mix(col, uC3, smoothstep(0.56, 0.74, dk) * smoothstep(0.85, 0.35, abs(p.y)) * 0.7);
   float h = 0.5 + (n - 0.5) * 0.35 + (ridged(w * 6.0 + uSeed, 4) - 0.5) * 0.1;
   float ch = 0.0;
-  if (uCraters > 0.0) {
-    craters(p, 6.0, 0.25 * uCraters, 0.06, ch);
-    craters(p, 14.0, 0.35 * uCraters, 0.03, ch);
-    craters(p, 32.0, 0.4 * uCraters, 0.015, ch);
-  }
+#ifdef F_CRATERS
+  craters(p, 6.0, 0.25 * uCraters, 0.06, ch);
+  craters(p, 14.0, 0.35 * uCraters, 0.03, ch);
+  craters(p, 32.0, 0.4 * uCraters, 0.015, ch);
+#endif
   h += ch; col *= 1.0 + ch * 3.5;
-  if (uCanyon > 0.0) {   // Valles Marineris: a long canyon just south of the equator
+#ifdef F_CANYON
+  {   // Valles Marineris: a long canyon just south of the equator
     vec3 a = dirLL(-0.15, -1.3), b = dirLL(-0.08, -0.25);
     vec3 nc = normalize(cross(a, b));
     float off = dot(p, nc) + fbm(p * 9.0 + 5.0, 3) * 0.012;
@@ -301,19 +310,26 @@ vec4 sRocky(vec3 p) {
     col = mix(col, uC3 * 0.75, cv * 0.85);
     h -= cv * 0.22;
   }
-  if (uVolcano > 0.0) {  // Olympus Mons + the three Tharsis volcanoes
+#endif
+#ifdef F_VOLCANO
+  {  // Olympus Mons + the three Tharsis volcanoes
     h += volcano(p, dirLL(0.32, -2.2), 0.17, col) * uVolcano;
     h += volcano(p, dirLL(0.2, -1.75), 0.07, col) * uVolcano;
     h += volcano(p, dirLL(0.03, -1.65), 0.07, col) * uVolcano;
     h += volcano(p, dirLL(-0.15, -1.55), 0.07, col) * uVolcano;
   }
+#endif
+#ifdef F_CAP
   float capN = smoothstep(0.88, 0.92, p.y + fbm(p * 6.0 + 11.0, 3) * 0.05);
   float capS = smoothstep(0.92, 0.95, -p.y + fbm(p * 6.0 + 21.0, 3) * 0.05);
   col = mix(col, uCapCol, max(capN, capS) * uCap);
+#endif
   return vec4(col, h);
 }
+#endif
 
 // ---------------------------------------------------------------- moons with craters
+#if STYLE == 3
 vec4 sCratered(vec3 p) {
   vec3 w = warp(p, 1.6, 0.25);
   float n = 0.5 + fbm(w * 2.6 + uSeed, 6);
@@ -332,14 +348,17 @@ vec4 sCratered(vec3 p) {
   h += ch * cm;
   col *= 1.0 + ch * cm * 4.5;
   col = mix(col, uC3, clamp(rays * uRays, 0.0, 1.0) * 0.65);
-  if (uGrooves > 0.0) {   // Ganymede: light grooved lanes between dark old terrain
+#ifdef F_GROOVES
+  {   // Ganymede: light grooved lanes between dark old terrain
     float g = fbm(w * 1.4 + uSeed + 77.0, 4);
     float light = smoothstep(-0.03, 0.06, g) * uGrooves;
     float gr = 0.5 + 0.5 * sin(dot(w, normalize(vec3(0.3, 0.8, 0.5))) * 90.0 + fbm(w * 4.0, 3) * 20.0);
     col = mix(col, uC3 * (0.8 + 0.2 * gr), light * 0.65);
     h += light * (gr - 0.5) * 0.03;
   }
-  if (uBig > 0.0) {       // Phobos: the huge Stickney crater + its grooves
+#endif
+#ifdef F_BIG
+  {       // Phobos: the huge Stickney crater + its grooves
     float x = angDist(p, normalize(vec3(-0.6, 0.15, 0.78))) / 0.5;
     if (x < 1.8) {
       float bowl = x < 1.0 ? x * x - 1.0 : 0.0;
@@ -352,10 +371,13 @@ vec4 sCratered(vec3 p) {
     col *= 1.0 - gm * 0.25;
     h -= gm * 0.04;
   }
+#endif
   return vec4(col, h);
 }
+#endif
 
 // ---------------------------------------------------------------- Io
+#if STYLE == 4
 vec4 sLava(vec3 p) {
   vec3 w = warp(p, 1.8, 0.3);
   float n = 0.5 + fbm(w * 2.4 + uSeed, 6);
@@ -388,10 +410,12 @@ vec4 sLava(vec3 p) {
   }
   return vec4(col, h);
 }
+#endif
 
 // ---------------------------------------------------------------- gas giants & hazy worlds
 // Bands are latitudinal on the menu planet; in the 'run' view (uMer=1) they run along meridians so
 // they lie across the screen and roll toward the fox.  a = across-band angle, b = along-band angle.
+#if STYLE == 5 || STYLE == 6
 float bandNoise(float a, float f, float off) {
   if (uMer > 0.5) { f *= 2.6; return snoise(vec3(cos(a) * f, sin(a) * f, off + uSeed.x)); }   // run view: more, narrower bands in sight
   return snoise(vec3(a * f, off + uSeed.x, uSeed.y));
@@ -414,23 +438,28 @@ vec4 sGas(vec3 p, bool haze) {
   float t2 = fbm(tq * 2.3 + uSeed + 13.0 + t1 * 1.6, 5);
   float aw = a + (haze ? (t1 * 0.25 + t2 * 0.15) : (t1 * 0.05 + t2 * 0.035)) * uTurb * (uMer > 0.5 ? 0.5 : 1.0);
   float sd = 9.0;
-  if (uStorm.w > 0.0) {
+#ifdef F_STORM
+  {
     float a0 = uMer > 0.5 ? uStorm.y : uStorm.x;
     float b0 = uMer > 0.5 ? uStorm.x : uStorm.y;
     vec2 e = ellipseD(a, b, a0, b0, cl);
     sd = length(vec2(e.x / (uStorm.z * 1.9), e.y / uStorm.z));
     aw += exp(-sd * sd * 0.8) * uStorm.z * 0.5 * sin(atan(e.y, e.x) * 2.0 + sd * 3.0);   // bands swirl round it
   }
+#endif
   float v = 0.5 + 0.5 * (0.65 * bandNoise(aw, uBandFreq, 0.0) + 0.35 * bandNoise(aw, uBandFreq * 2.7, 5.0));
   v = clamp(0.5 + (v - 0.5) * (0.35 + uContrast * (uMer > 0.5 ? 2.4 : 1.9)) + (haze ? t2 * 0.3 : 0.0), 0.0, 1.0);
   vec3 col = ramp5(v);
   col *= 1.0 + bandNoise(aw, uBandFreq * 9.0, 9.0) * 0.06 * (0.3 + uContrast);
-  if (uStorm.w > 0.0) {
+#ifdef F_STORM
+  {
     col = mix(col, uStormCol, smoothstep(1.0, 0.55, sd) * uStorm.w);
     col = mix(col, uStormCol * 1.3 + 0.06, smoothstep(0.5, 0.0, sd) * 0.35 * uStorm.w);
     col = mix(col, ramp5(0.98), exp(-(sd - 1.05) * (sd - 1.05) * 30.0) * 0.5 * uStorm.w);
   }
-  if (uSpots > 0.0) {
+#endif
+#ifdef F_SPOTS
+  {
     for (int i = 0; i < 10; i++) {
       vec3 r = hash33(vec3(float(i) * 7.13, 3.1, 1.7) + uSeed);
       float a0 = uMer > 0.5 ? r.x * 2.0 * PI - PI : (r.x - 0.5) * 1.9;
@@ -441,12 +470,17 @@ vec4 sGas(vec3 p, bool haze) {
       col = mix(col, vec3(1.0, 0.98, 0.95), smoothstep(1.0, 0.45, d) * 0.8 * uSpots);
     }
   }
+#endif
   if (uMer < 0.5) col *= mix(1.0, 0.82, smoothstep(0.75, 1.0, abs(p.y)));
-  if (uCap > 0.0) col = mix(col, uCapCol, smoothstep(0.72, 0.95, p.y) * uCap);
+#ifdef F_CAP
+  col = mix(col, uCapCol, smoothstep(0.72, 0.95, p.y) * uCap);
+#endif
   return vec4(col, 0.5);
 }
+#endif
 
 // ---------------------------------------------------------------- icy moons
+#if STYLE == 7
 vec2 voronoi(vec3 q) {
   vec3 ip = floor(q);
   float f1 = 8.0, f2 = 8.0;
@@ -479,7 +513,8 @@ vec4 sIce(vec3 p) {
   float n = 0.5 + fbm(w * 2.4 + uSeed, 6);
   vec3 col = mix(uC1, uC0, smoothstep(0.3, 0.75, n));
   float h = 0.5 + (n - 0.5) * 0.15;
-  if (uLines > 0.0) {   // Europa-style cracks (lineae) and mottled chaos terrain
+#ifdef F_LINES
+  {   // Europa-style cracks (lineae) and mottled chaos terrain
     float chaos = 0.5 + fbm(w * 3.5 + uSeed + 23.0, 4);
     col = mix(col, mix(uC1, uC2, 0.45), smoothstep(0.62, 0.8, chaos) * 0.6 * uLines);
     float ln = arcs(p, 0.006, 0.012, 1.0);
@@ -487,19 +522,25 @@ vec4 sIce(vec3 p) {
     col = mix(col, uC2, ln * uLines * 0.85);
     h += ln * 0.06 * uLines;
   }
-  if (uCraters > 0.0) {
+#endif
+#ifdef F_CRATERS
+  {
     float ch = 0.0;
     craters(p, 7.0, 0.25 * uCraters, 0.06, ch);
     craters(p, 16.0, 0.35 * uCraters, 0.03, ch);
     craters(p, 36.0, 0.4 * uCraters, 0.015, ch);
     h += ch; col *= 1.0 + ch * 3.5;
   }
-  if (uCanyon > 0.0) {  // Titania: long fault canyons
+#endif
+#ifdef F_CANYON
+  {  // Titania: long fault canyons
     float cy = arcs(p, 0.01, 0.014, 2.3) * step(0.5, hash33(floor(p * 2.0) + uSeed).x + 0.3);
     col = mix(col, uC3, cy * 0.8 * uCanyon);
     h -= cy * 0.12 * uCanyon;
   }
-  if (uStripes > 0.0) { // Enceladus: blue "tiger stripes" round the south pole
+#endif
+#ifdef F_STRIPES
+  { // Enceladus: blue "tiger stripes" round the south pole
     float s = smoothstep(-0.5, -0.72, p.y);
     float st = abs(sin(p.x * 16.0 + fbm(p * 3.0 + 5.0, 3) * 3.0));
     float stripe = (1.0 - smoothstep(0.0, 0.18, st)) * s;
@@ -507,61 +548,97 @@ vec4 sIce(vec3 p) {
     col = mix(col, uC3, stripe * uStripes);
     h -= stripe * 0.08;
   }
-  if (uCells > 0.0) {   // Triton: "cantaloupe" dimples
+#endif
+#ifdef F_CELLS
+  {   // Triton: "cantaloupe" dimples
     vec2 v = voronoi(w * 14.0);
     float edge = 1.0 - smoothstep(0.0, 0.12, v.y - v.x);
     float north = smoothstep(-0.2, 0.2, p.y);
     col = mix(col, uC3, edge * 0.45 * north * uCells);
     h += (v.x * 0.08 - edge * 0.03) * north * uCells;
   }
-  if (uCap > 0.0) {     // a pinkish polar cap (south)
+#endif
+#ifdef F_CAP
+  {     // a pinkish polar cap (south)
     float cap = smoothstep(-0.05, -0.32, p.y + fbm(p * 4.0 + 3.0, 3) * 0.15);
     col = mix(col, uCapCol, cap * uCap);
   }
+#endif
   return vec4(col, h);
 }
+#endif
 
 void main() {
   float phi = vUv.x * 2.0 * PI;
   float theta = (1.0 - vUv.y) * PI;
   vec3 p = vec3(-cos(phi) * sin(theta), cos(theta), sin(phi) * sin(theta));   // = SphereGeometry's point
   vec4 o;
-  if (uStyle == 0) {
-    o = sEarth(p);
-    if (uCloudMix > 0.0) o.rgb = mix(o.rgb, vec3(1.0), earthCloud(p) * uCloudMix);
-  }
-  else if (uStyle == 1) o = sClouds(p);
-  else if (uStyle == 2) o = sRocky(p);
-  else if (uStyle == 3) o = sCratered(p);
-  else if (uStyle == 4) o = sLava(p);
-  else if (uStyle == 5) o = sGas(p, false);
-  else if (uStyle == 6) o = sGas(p, true);
-  else if (uStyle == 7) o = sIce(p);
-  else o = vec4(1.0, 1.0, 1.0, earthCloud(p));
+#if STYLE == 0
+  o = sEarth(p);
+#ifdef F_CLOUDMIX
+  o.rgb = mix(o.rgb, vec3(1.0), earthCloud(p) * uCloudMix);
+#endif
+#elif STYLE == 1
+  o = sClouds(p);
+#elif STYLE == 2
+  o = sRocky(p);
+#elif STYLE == 3
+  o = sCratered(p);
+#elif STYLE == 4
+  o = sLava(p);
+#elif STYLE == 5
+  o = sGas(p, false);
+#elif STYLE == 6
+  o = sGas(p, true);
+#elif STYLE == 7
+  o = sIce(p);
+#else
+  o = vec4(1.0, 1.0, 1.0, earthCloud(p));
+#endif
   gl_FragColor = vec4(max(o.rgb, vec3(0.0)), clamp(o.a, 0.0, 1.0));
 }`;
 
 // ------------------------------------------------------------------ baking
+// One small program per (style, features) instead of one uber-shader holding every style: on
+// Windows, ANGLE hands GLSL to Direct3D's HLSL compiler, which inlines and unrolls every loop, and
+// the all-in-one shader took long enough to compile/run that the GPU watchdog killed the browser.
 let bake = null;
 function setup() {
   if (bake) return bake;
   const u = {
     uC0: { value: new THREE.Color() }, uC1: { value: new THREE.Color() }, uC2: { value: new THREE.Color() },
     uC3: { value: new THREE.Color() }, uC4: { value: new THREE.Color() },
-    uSeed: { value: new THREE.Vector3() }, uStyle: { value: 0 }, uMer: { value: 0 },
+    uSeed: { value: new THREE.Vector3() }, uMer: { value: 0 },
     uCraters: { value: 0 }, uMaria: { value: 0 }, uRays: { value: 0 }, uGrooves: { value: 0 }, uStripes: { value: 0 },
     uCap: { value: 0 }, uCapCol: { value: new THREE.Color() }, uCanyon: { value: 0 }, uVolcano: { value: 0 }, uLines: { value: 0 },
     uCells: { value: 0 }, uBig: { value: 0 }, uCloudMix: { value: 0 },
     uBandFreq: { value: 3 }, uContrast: { value: 0.5 }, uTurb: { value: 0.5 }, uSpots: { value: 0 },
     uStorm: { value: new THREE.Vector4() }, uStormCol: { value: new THREE.Color() },
   };
-  const mat = new THREE.ShaderMaterial({ vertexShader: BAKE_VS, fragmentShader: BAKE_FS, uniforms: u, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false });
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2));
   mesh.frustumCulled = false;
   const scene = new THREE.Scene();
   scene.add(mesh);
-  bake = { scene, cam: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), mat, u };
+  bake = { scene, mesh, cam: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), u, mats: new Map() };
   return bake;
+}
+
+function materialFor(styleId, f, clouds) {
+  const defines = { STYLE: styleId };
+  const on = (name, v) => { if (v > 0) defines[name] = 1; };
+  on('F_CRATERS', f.craters); on('F_CANYON', f.canyon); on('F_VOLCANO', f.volcano); on('F_CAP', f.cap);
+  on('F_GROOVES', f.grooves); on('F_BIG', f.big); on('F_LINES', f.lines); on('F_STRIPES', f.stripes);
+  on('F_CELLS', f.cells); on('F_STORM', f.storm[3]); on('F_SPOTS', f.spots); on('F_CLOUDMIX', clouds);
+  const key = JSON.stringify(defines);
+  let mat = bake.mats.get(key);
+  if (!mat) {
+    mat = new THREE.ShaderMaterial({
+      vertexShader: BAKE_VS, fragmentShader: BAKE_FS, uniforms: bake.u, defines,
+      depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false,
+    });
+    bake.mats.set(key, mat);
+  }
+  return mat;
 }
 
 /**
@@ -569,13 +646,13 @@ function setup() {
  * mipmapped, wraps horizontally).  layer: 'surface' | 'clouds' (Earth's separate cloud shell, alpha = cover).
  */
 export function bakePlanet(renderer, { style, colors, seed = 1, width = 2048, meridian = false, fx = FX_DEFAULT, layer = 'surface', clouds = 0, anisotropy = 4 }) {
-  const { scene, cam, u } = setup();
+  const { scene, mesh, cam, u } = setup();
   const C = (colors && colors.length ? colors : ['#888888']).slice(0, 5);
   while (C.length < 5) C.push(C[C.length - 1]);
   for (let i = 0; i < 5; i++) u['uC' + i].value.set(C[i]);
   const s = seed >>> 0;
   u.uSeed.value.set((s % 997) / 997 * 40, ((s >>> 10) % 991) / 991 * 40, ((s >>> 20) % 983) / 983 * 40);
-  u.uStyle.value = layer === 'clouds' ? STYLE_ID.cloudLayer : (STYLE_ID[style] ?? 3);
+  const styleId = layer === 'clouds' ? STYLE_ID.cloudLayer : (STYLE_ID[style] ?? 3);
   u.uMer.value = meridian ? 1 : 0;
   const f = { ...FX_DEFAULT, ...fx };
   u.uCraters.value = f.craters; u.uMaria.value = f.maria; u.uRays.value = f.rays; u.uGrooves.value = f.grooves;
@@ -584,6 +661,7 @@ export function bakePlanet(renderer, { style, colors, seed = 1, width = 2048, me
   u.uCloudMix.value = clouds;
   u.uBandFreq.value = f.bandFreq; u.uContrast.value = f.contrast; u.uTurb.value = f.turb; u.uSpots.value = f.spots;
   u.uStorm.value.set(...f.storm); u.uStormCol.value.set(f.stormCol);
+  mesh.material = materialFor(styleId, f, styleId === STYLE_ID.earth ? clouds : 0);
 
   const W = width, H = width / 2;
   const rt = new THREE.WebGLRenderTarget(W, H, {
@@ -595,15 +673,19 @@ export function bakePlanet(renderer, { style, colors, seed = 1, width = 2048, me
   const prevRT = renderer.getRenderTarget();
   const prevAuto = renderer.autoClear;
   renderer.autoClear = false;
-  // paint in strips: keeps every single draw short (mobile GPUs dislike one huge, heavy draw)
-  const strips = Math.max(1, Math.round(H / 256));
+  // Paint in small tiles and flush after each: every draw stays short, so a slow GPU never runs one
+  // long enough to trip the OS watchdog (Windows resets the GPU after ~2 s, taking the browser with it).
+  const gl = renderer.getContext();
+  const TW = Math.min(W, 512), TH = Math.min(H, 256);
   rt.scissorTest = true;
-  for (let i = 0; i < strips; i++) {
-    const y0 = Math.floor((i * H) / strips), y1 = Math.floor(((i + 1) * H) / strips);
-    rt.scissor.set(0, y0, W, y1 - y0);
-    rt.viewport.set(0, 0, W, H);
-    renderer.setRenderTarget(rt);
-    renderer.render(scene, cam);
+  rt.viewport.set(0, 0, W, H);
+  for (let y = 0; y < H; y += TH) {
+    for (let x = 0; x < W; x += TW) {
+      rt.scissor.set(x, y, Math.min(TW, W - x), Math.min(TH, H - y));
+      renderer.setRenderTarget(rt);
+      renderer.render(scene, cam);
+      gl.flush();
+    }
   }
   rt.scissorTest = false;
   renderer.setRenderTarget(prevRT);
